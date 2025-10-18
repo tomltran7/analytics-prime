@@ -1,0 +1,80 @@
+{
+  "version": "1.0.0",
+  "lastUpdated": "2025-10-15T00:00:00Z",
+  "databases": [
+    {
+      "id": "ora1",
+      "name": "Oracle - Claims Intake and Workflow",
+      "type": "oracle",
+      "host": "${ORACLE_HOST}",
+      "port": "${ORACLE_PORT}",
+      "username": "${ORACLE_USER}",
+      "password": "${ORACLE_PASSWORD}",
+      "database": "${ORACLE_DATABASE}",
+      "tables": [
+        {
+          "name": "CIWMPERF_DATA.CIW_DATA_INFINITYDATARECORD",
+          "description": "Transaction data records for Infinity in CIW.",
+          "columns": [
+        { "name": "PXCOMMITDATETIME", "type": "DATE", "nullable": true}, 
+        { "name": "PXSAVEDATETIME", "type": "DATE", "nullable": true}, 
+        { "name": "PXCREATEDATETIME", "type": "DATE", "nullable": true}, 
+        { "name": "PXCREATEOPNAME", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "PXCREATEOPERATOR", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "PXCREATESYSTEMID", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "PXINSNAME", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "PXOBJCLASS", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "PXUPDATEDATETIME", "type": "DATE", "nullable": true}, 
+        { "name": "PXUPDATEOPNAME", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "PXUPDATEOPERATOR", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "PXUPDATESYSTEMID", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "PYLABEL", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "PZINSKEY", "type": "VARCHAR2", "nullable": false}, 
+        { "name": "PZPVSTREAM", "type": "BLOB", "nullable": true}, 
+        { "name": "DCN", "type": "VARCHAR2", "nullable": false}, 
+        { "name": "ITEMCODE", "type": "VARCHAR2", "nullable": false}, 
+        { "name": "SEQUENCENUMBER", "type": "VARCHAR2", "nullable": false}, 
+        { "name": "BLOCKNAME", "type": "VARCHAR2", "nullable": false}, 
+        { "name": "DATA_JSON", "type": "CLOB", "nullable": true}, 
+        { "name": "BLOCKSTATUS", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "PYID", "type": "VARCHAR2", "nullable": false}, 
+        { "name": "BLOCKSEQUENCE", "type": "NUMBER", "nullable": true}, 
+        { "name": "BLOCKLOGID", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "BLOCKSUBSTATUS", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "CALLTYPE", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "CALLSTATUS", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "EXECUTIONMODE", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "FAILUREREASON", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "FAILUREMODULE", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "FAILURECODE", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "EXCLUSIONREASON", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "ELIGIBILE_START", "type": "TIMESTAMP(6)", "nullable": true}, 
+        { "name": "ELIGIBLE_END", "type": "TIMESTAMP(6)", "nullable": true}, 
+        { "name": "PROCESSING_START", "type": "TIMESTAMP(6)", "nullable": true}, 
+        { "name": "PROCESSING_END", "type": "TIMESTAMP(6)", "nullable": true}, 
+        { "name": "SENT_START", "type": "TIMESTAMP(6)", "nullable": true}, 
+        { "name": "SENT_END", "type": "TIMESTAMP(6)", "nullable": true}, 
+        { "name": "RECEIVED_START", "type": "TIMESTAMP(6)", "nullable": true}, 
+        { "name": "RECEIVED_END", "type": "TIMESTAMP(6)", "nullable": true}, 
+        { "name": "APPLIED_START", "type": "TIMESTAMP(6)", "nullable": true}, 
+        { "name": "APPLIED_END", "type": "TIMESTAMP(6)", "nullable": true}, 
+        { "name": "FAIL_START", "type": "TIMESTAMP(6)", "nullable": true}, 
+        { "name": "FAIL_END", "type": "TIMESTAMP(6)", "nullable": true}, 
+        { "name": "RETRY_START", "type": "TIMESTAMP(6)", "nullable": true}, 
+        { "name": "RETRY_END", "type": "TIMESTAMP(6)", "nullable": true}, 
+        { "name": "RETRYCOUNT", "type": "VARCHAR2", "nullable": true}, 
+        { "name": "INFINITYREQUEST", "type": "CLOB", "nullable": true}, 
+        { "name": "INFINITYRESPONSE", "type": "CLOB", "nullable": true}, 
+        { "name": "INFINITYREQUEST_MASK", "type": "CLOB", "nullable": true}
+      ]
+    }
+  ],
+  "metadata": {
+    "refreshInterval": "1 hour",
+    "autoRefresh": true,
+    "cacheEnabled": true,
+    "cacheTTL": 300
+  }
+    }
+  ]
+}
