@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Send, Database, RefreshCw, TrendingUp, BarChart3, Activity } from 'lucide-react';
+import { Send, Database, TrendingUp, BarChart3, Activity, Bug } from 'lucide-react';
 import { LineChart, Line, BarChart, Bar, ScatterChart, Scatter, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ZAxis } from 'recharts';
 
 // API configuration
@@ -34,6 +34,11 @@ const apiCall = async (endpoint, options = {}) => {
     }
     // Defensive: Always return an object or array, never undefined/null
     if (result === undefined || result === null) {
+      console.error('apiCall: response.json() returned undefined or null:', result);
+      return {};
+    }
+    if (typeof result !== 'object') {
+      console.error('apiCall: response.json() did not return an object:', result);
       return {};
     }
     return result;
@@ -44,6 +49,8 @@ const apiCall = async (endpoint, options = {}) => {
 };
 
 const App = () => {
+  // Debug panel open/close state
+  const [debugOpen, setDebugOpen] = useState(true);
   // Accumulated context for API requests
   const [context, setContext] = useState({});
   const [messages, setMessages] = useState([
@@ -78,8 +85,8 @@ const App = () => {
     try {
       const data = await apiCall('/databases');
       setDbConnections(data);
-      if (data.length > 0) {
-        setSelectedDb(data[0].id);
+      if (Array.isArray(data) && data.length > 0 && data.at(0)?.id) {
+        setSelectedDb(data.at(0).id);
       }
     } catch (error) {
       console.error('Failed to fetch DB connections:', error);
@@ -188,8 +195,11 @@ const App = () => {
   };
 
   const generateVisualization = async (data, aiResponse) => {
-    if (!Array.isArray(data) || data.length === 0 || typeof data[0] !== 'object' || data[0] == null) {
-      console.warn('generateVisualization: data is not a valid non-empty array of objects:', data);
+    if (!Array.isArray(data) || data.length === 0 || typeof data.at(0) !== 'object' || data.at(0) == null) {
+      console.error('generateVisualization: data is not a valid non-empty array of objects:', data);
+      if (data === undefined) {
+        console.error('generateVisualization: data is undefined. Check the API response and apiCall logic.');
+      }
       return null;
     }
     const preferredType = aiResponse?.visualization || aiResponse?.chartType || aiResponse?.generatedSQL?.chartType;
@@ -198,7 +208,12 @@ const App = () => {
       '#3b82f6', '#ec4899', '#14b8a6', '#f97316',
       '#8b5cf6', '#a855f7', '#06b6d4', '#84cc16'
     ];
-    const firstRow = data[0] || {};
+    let firstRow = {};
+    if (Array.isArray(data) && data.length > 0 && typeof data.at(0) === 'object' && data.at(0) != null) {
+      firstRow = data.at(0);
+    } else {
+      console.error('generateVisualization: firstRow is undefined or not an object:', data);
+    }
     let viz = null;
     // Defensive: Only call /visualize if data is valid and aiResponse.query is a non-empty string
     if (typeof aiResponse?.query === 'string' && aiResponse.query.trim().length > 0) {
@@ -393,22 +408,149 @@ const App = () => {
   };
 
   const renderVisualization = () => {
+
     if (!currentViz) return null;
 
     const { type, data, title, xKey, yKey, zKey, lines, bars, nameKey, valueKey, colors, scatterSeries } = currentViz;
 
-    // Filter visible lines/bars
-    const visibleLines = lines ? lines.filter(line => !hiddenSeries.has(line.key)) : [];
-    const visibleBars = bars ? bars.filter(bar => !hiddenSeries.has(bar.key)) : [];
+    // --- Auto-detect single vs multi-series line chart logic ---
+    // Helper: detect if a value is a date string
+    const isDateField = (val) => {
+      if (!val) return false;
+      return typeof val === 'string' && !Number.isNaN(Date.parse(val));
+    };
+    // Helper: format ISO date string to MM/DD/YY
+    const formatDateMMDDYY = (val) => {
+      if (!isDateField(val)) return val;
+      const d = new Date(val);
+      if (d.toString() === 'Invalid Date') return val;
+      return d.toLocaleDateString('en-US', { year: '2-digit', month: '2-digit', day: '2-digit' });
+    };
+
+    // Defensive: check for valid data array and keys
+    if (!Array.isArray(data) || data.length === 0 || typeof data.at(0) !== 'object' || data.at(0) == null) {
+      console.error('renderVisualization: data is not a valid non-empty array of objects:', data);
+      return (
+        <div className="bg-white rounded-lg p-6 shadow-sm border border-red-200">
+          <h3 className="text-lg font-semibold text-red-700 mb-2">Visualization error</h3>
+          <p className="text-sm text-red-600">No valid data available for visualization.</p>
+        </div>
+      );
+    }
+
+    let formattedData = data;
+    let chartLines = Array.isArray(lines) ? lines : [];
+    let chartBars = Array.isArray(bars) ? bars : [];
+    let chartColors = Array.isArray(colors) ? colors : [
+      '#8b5cf6', '#10b981', '#f59e0b', '#ef4444', 
+      '#3b82f6', '#ec4899', '#14b8a6', '#f97316',
+      '#8b5cf6', '#a855f7', '#06b6d4', '#84cc16'
+    ];
+    let chartXAxisKey = xKey;
+    let chartType = type;
+    if (!Array.isArray(lines)) {
+      console.error('renderVisualization: lines is not an array:', lines);
+    }
+    if (!Array.isArray(bars) && bars !== undefined) {
+      console.error('renderVisualization: bars is not an array:', bars);
+    }
+    if (colors !== undefined && !Array.isArray(colors)) {
+      console.error('renderVisualization: colors is not an array:', colors);
+    }
+
+    // Defensive: check keys
+    let keys = [];
+    if (Array.isArray(data) && data.length > 0 && typeof data.at(0) === 'object' && data.at(0) != null) {
+      keys = Object.keys(data.at(0));
+    } else {
+      console.error('renderVisualization: keys could not be determined from data[0]:', data);
+    }
+    if (type === 'line') {
+      if (keys.length === 2) {
+        // Single-series: two keys only
+        chartXAxisKey = keys.find(k => /date|day|time/i.test(k)) || keys[0];
+        const valueKey = keys.find(k => k !== chartXAxisKey);
+        formattedData = [];
+        for (const row of data) {
+          if (row[chartXAxisKey] !== undefined && typeof row[valueKey] === 'number' && !Number.isNaN(row[valueKey])) {
+            formattedData.push({
+              ...row,
+              DATE_MMDDYY: formatDateMMDDYY(row[chartXAxisKey])
+            });
+          }
+        }
+        chartLines = [{ key: valueKey, color: chartColors[0] || '#8b5cf6', name: valueKey }];
+        chartXAxisKey = 'DATE_MMDDYY';
+      } else if (keys.length > 2) {
+        // Multi-series: pivot data
+        // Detect keys: date, block, value
+        let sample = {};
+        if (Array.isArray(data) && data.length > 0 && typeof data.at(0) === 'object' && data.at(0) != null) {
+          sample = data.at(0);
+        } else {
+          console.error('renderVisualization: sample could not be determined from data[0]:', data);
+        }
+        const allKeys = Object.keys(sample);
+        const dateKey = allKeys.find(k => /date|day/i.test(k)) || allKeys[0];
+        const blockKey = allKeys.find(k => /blockname|block|category|group/i.test(k)) || allKeys[1];
+        const valueKey = allKeys.includes('TOTAL_CLAIMS') ? 'TOTAL_CLAIMS' : (allKeys.find(k => /total|count|volume|claim/i.test(k) && k !== dateKey) || allKeys[2]);
+        // Get all unique blocks
+        const allBlocks = Array.from(new Set(data.map(row => row[blockKey])));
+        // Group by formatted date
+        const grouped = {};
+        for (const row of data) {
+          const isoDate = row[dateKey];
+          const formattedDate = formatDateMMDDYY(isoDate);
+          const block = row[blockKey];
+          let value = row[valueKey];
+          if (!grouped[formattedDate]) {
+            grouped[formattedDate] = { DATE_MMDDYY: formattedDate };
+            for (const b of allBlocks) {
+              grouped[formattedDate][b] = null;
+            }
+          }
+          if (value === undefined || value === null) {
+            grouped[formattedDate][block] = null;
+          } else if (typeof value === 'number') {
+            grouped[formattedDate][block] = value;
+          } else if (typeof value === 'string' && !Number.isNaN(Number(value))) {
+            grouped[formattedDate][block] = Number(value);
+          } else {
+            grouped[formattedDate][block] = null;
+          }
+        }
+        // Return sorted by date
+        formattedData = Object.values(grouped).sort((a, b) => {
+          const dA = new Date(a.DATE_MMDDYY);
+          const dB = new Date(b.DATE_MMDDYY);
+          return dA - dB;
+        });
+        // Assign a unique color for each line
+  chartLines = allBlocks.map((block, idx) => ({ key: block, color: chartColors[idx % chartColors.length], name: block }));
+        chartXAxisKey = 'DATE_MMDDYY';
+      } else {
+        // Defensive fallback: not enough keys for line chart
+        return (
+          <div className="bg-white rounded-lg p-6 shadow-sm border border-red-200">
+            <h3 className="text-lg font-semibold text-red-700 mb-2">Visualization error</h3>
+            <p className="text-sm text-red-600">Insufficient data columns for line chart.</p>
+          </div>
+        );
+      }
+    }
+
+  // Filter visible lines/bars
+  const visibleLines = chartLines.filter(line => !hiddenSeries.has(line.key));
+  const visibleBars = chartBars.filter(bar => !hiddenSeries.has(bar.key));
 
     return (
       <div className="bg-white rounded-lg p-6 shadow-sm border border-gray-200">
         <div className="flex items-start justify-between mb-4">
           <div>
             <h3 className="text-lg font-semibold text-gray-800">{title}</h3>
-            {lines && lines.length > 1 && (
+            {chartLines.length > 1 && (
               <p className="text-sm text-gray-500 mt-1">
-                Showing {visibleLines.length} of {lines.length} series
+                Showing {visibleLines.length} of {chartLines.length} series
               </p>
             )}
             {type === 'donut' && (
@@ -424,9 +566,9 @@ const App = () => {
           </div>
           
           {/* Series Toggle Controls */}
-          {lines && lines.length > 1 && (
+          {chartLines.length > 1 && (
             <div className="flex flex-wrap gap-2 max-w-md">
-              {lines.map(line => (
+              {chartLines.map(line => (
                 <button
                   key={line.key}
                   onClick={() => toggleSeries(line.key)}
@@ -450,11 +592,11 @@ const App = () => {
         </div>
 
         <ResponsiveContainer width="100%" height={350}>
-          {type === 'line' ? (
-            <LineChart data={data}>
+          {chartType === 'line' ? (
+            <LineChart data={formattedData}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
               <XAxis 
-                dataKey={xKey} 
+                dataKey={chartXAxisKey} 
                 stroke="#6b7280"
                 style={{ fontSize: '12px' }}
               />
@@ -483,7 +625,7 @@ const App = () => {
               ))}
             </LineChart>
           ) : type === 'bar' ? (
-            <BarChart data={data}>
+            <BarChart data={formattedData}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
               <XAxis 
                 dataKey={xKey} 
@@ -544,7 +686,7 @@ const App = () => {
                 <Scatter 
                   key={idx}
                   name={series.name}
-                  data={data} 
+                  data={formattedData} 
                   fill={series.color}
                   shape={series.shape || 'circle'}
                   animationDuration={500}
@@ -554,7 +696,7 @@ const App = () => {
           ) : type === 'donut' ? (
             <PieChart>
               <Pie
-                data={data}
+                data={formattedData}
                 cx="50%"
                 cy="50%"
                 labelLine={false}
@@ -567,7 +709,7 @@ const App = () => {
                 animationDuration={500}
               >
                 {data.map((entry, index) => (
-                  <Cell key={`cell-${index}`} fill={colors[index % colors.length]} />
+                  <Cell key={`cell-${index}`} fill={chartColors[index % chartColors.length]} />
                 ))}
               </Pie>
               <Tooltip content={<CustomTooltip />} />
@@ -589,27 +731,60 @@ const App = () => {
 
   return (
     <div className="h-screen flex flex-col bg-gray-50">
-      {/* Elevance API Debug Panel */}
-      <div className="bg-white border-b border-purple-200 px-6 py-3 text-xs" style={{ fontFamily: 'monospace' }}>
-        <div className="flex items-center justify-between">
-          <span className="font-bold text-purple-700">Elevance API Debug Panel</span>
-          <span className="text-gray-400">Request/Response</span>
-        </div>
-        <div className="mt-2 grid grid-cols-2 gap-4">
-          <div>
-            <div className="font-semibold text-gray-600 mb-1">Last Request</div>
-            <pre className="bg-gray-100 p-2 rounded border border-gray-200 overflow-x-auto max-h-40">
-              {lastRequest ? JSON.stringify(lastRequest, null, 2) : <span className="text-gray-400">No request sent yet</span>}
-            </pre>
-          </div>
-          <div>
-            <div className="font-semibold text-gray-600 mb-1">Last Response</div>
-            <pre className="bg-gray-100 p-2 rounded border border-gray-200 overflow-x-auto max-h-40">
-              {lastResponse ? JSON.stringify(lastResponse, null, 2) : <span className="text-gray-400">No response yet</span>}
-            </pre>
-          </div>
-        </div>
-      </div>
+      {/* Elevance API Debug Panel as right-side drawer */}
+      {debugOpen && (
+        <>
+          {/* Backdrop */}
+          <div
+            className="fixed inset-0 bg-black bg-opacity-20 z-40 transition-opacity"
+            onClick={() => setDebugOpen(false)}
+            aria-label="Close Debug Panel"
+            tabIndex={-1}
+            style={{ cursor: 'pointer' }}
+          />
+          {/* Drawer */}
+          <aside
+            className="fixed top-0 right-0 h-full w-[420px] max-w-full bg-white border-l border-purple-200 shadow-lg z-50 flex flex-col text-xs"
+            style={{ fontFamily: 'monospace' }}
+            role="complementary"
+            aria-label="Debug Panel"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-purple-100">
+              <span className="font-bold text-purple-700">Elevance API Debug Panel</span>
+              <button
+                aria-label="Close Debug Panel"
+                onClick={() => setDebugOpen(false)}
+                className="p-1 rounded-full hover:bg-purple-50"
+                title="Close Debug Panel"
+              >
+                <Bug className="w-5 h-5 text-purple-600" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto px-6 py-4 flex flex-col gap-4">
+              <div className="flex flex-col">
+                <div className="font-semibold text-gray-600 mb-2 text-base">Last Request</div>
+                <pre
+                  className="bg-gray-100 p-3 rounded border border-gray-200 overflow-auto text-xs whitespace-pre-wrap break-all resize-y"
+                  style={{ minHeight: '120px', maxHeight: '60vh' }}
+                  tabIndex={0}
+                >
+                  {lastRequest ? JSON.stringify(lastRequest, null, 2) : <span className="text-gray-400">No request sent yet</span>}
+                </pre>
+              </div>
+              <div className="flex flex-col mt-2">
+                <div className="font-semibold text-gray-600 mb-2 text-base">Last Response</div>
+                <pre
+                  className="bg-gray-100 p-3 rounded border border-gray-200 overflow-auto text-xs whitespace-pre-wrap break-all resize-y"
+                  style={{ minHeight: '180px', maxHeight: '70vh' }}
+                  tabIndex={0}
+                >
+                  {lastResponse ? JSON.stringify(lastResponse, null, 2) : <span className="text-gray-400">No response yet</span>}
+                </pre>
+              </div>
+            </div>
+          </aside>
+        </>
+      )}
       {/* Header */}
       <header className="bg-white border-b border-gray-200 px-6 py-4">
         <div className="flex items-center justify-between">
@@ -645,6 +820,14 @@ const App = () => {
             <h2 className="text-lg font-semibold text-gray-800 flex items-center gap-2">
               <TrendingUp className="w-5 h-5 text-purple-600" />
               Chat Assistant
+              <button
+                aria-label={debugOpen ? 'Hide Debug Panel' : 'Show Debug Panel'}
+                onClick={() => setDebugOpen((open) => !open)}
+                className={`ml-2 p-1 rounded-full border border-transparent hover:border-purple-300 transition-colors ${debugOpen ? 'bg-purple-100' : 'bg-gray-100'}`}
+                title={debugOpen ? 'Hide Debug Panel' : 'Show Debug Panel'}
+              >
+                <Bug className={`w-5 h-5 ${debugOpen ? 'text-purple-600' : 'text-gray-400'}`} />
+              </button>
             </h2>
           </div>
           
@@ -724,7 +907,7 @@ const App = () => {
                 <code>{generatedCode}</code>
               </pre>
             ) : (
-              <p className="text-sm text-gray-500">No query generated yet</p>
+              <div className="text-gray-400 text-sm">No query generated yet.</div>
             )}
           </div>
         </div>

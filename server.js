@@ -288,14 +288,27 @@ class DatabaseMetadata {
     if (!host || !port || !database) {
       throw new Error(`Oracle connection config missing host, port, or database. Resolved: host='${host}', port='${port}', database='${database}'`);
     }
-    const connection = await oracledb.getConnection({
-      user,
-      password,
-      connectString
-    });
-    const result = await connection.execute(query, [], { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    await connection.close();
-    return result.rows;
+    let connection;
+    try {
+      connection = await oracledb.getConnection({
+        user,
+        password,
+        connectString
+      });
+      const result = await connection.execute(query, [], { outFormat: oracledb.OUT_FORMAT_OBJECT });
+      await connection.close();
+      if (!result || !Array.isArray(result.rows)) {
+        console.error('[Oracle] queryOracle: Query did not return valid rows:', result);
+        return [];
+      }
+      return result.rows;
+    } catch (err) {
+      if (connection) {
+        try { await connection.close(); } catch {}
+      }
+      console.error('[Oracle] queryOracle error:', err);
+      return [];
+    }
   }
 
   // async querySnowflake(config, query) {
@@ -402,14 +415,25 @@ app.get('/api/databases/:id/schema', async (req, res) => {
 app.post('/api/query', async (req, res) => {
   try {
     const { databaseId, query } = req.body;
-    
+    console.log('[POST /api/query] Payload:', req.body);
     if (!databaseId || !query) {
+      console.error('[POST /api/query] Missing required fields:', req.body);
       return res.status(400).json({ error: 'Missing required fields' });
     }
-
-    const results = await dbMetadata.executeQuery(databaseId, query);
+    let results;
+    try {
+      results = await dbMetadata.executeQuery(databaseId, query);
+    } catch (err) {
+      console.error('[POST /api/query] executeQuery error:', err);
+      results = [];
+    }
+    if (!Array.isArray(results)) {
+      console.error('[POST /api/query] Results not array:', results);
+      results = [];
+    }
     res.json({ success: true, data: results });
   } catch (error) {
+    console.error('[POST /api/query] Fatal error:', error);
     res.status(500).json({ error: error.message });
   }
 });
@@ -418,8 +442,10 @@ app.post('/api/query', async (req, res) => {
 app.post('/api/chat', async (req, res) => {
   try {
     const { messages, databaseId, context } = req.body;
+    console.log('[POST /api/chat] Payload:', req.body);
     const accessToken = tokenManager.getToken();
     if (!accessToken) {
+      console.error('[POST /api/chat] Elevance API service not available');
       return res.status(503).json({ error: 'Elevance API service not available' });
     }
     // Get database schema for context
@@ -440,10 +466,16 @@ app.post('/api/chat', async (req, res) => {
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt }
     ];
-    const sqlGenCompletion = await callElevanceAPI(sqlGenMessages, {
-      temperature: 0.7,
-      max_tokens: 1000
-    });
+    let sqlGenCompletion;
+    try {
+      sqlGenCompletion = await callElevanceAPI(sqlGenMessages, {
+        temperature: 0.7,
+        max_tokens: 1000
+      });
+    } catch (err) {
+      console.error('[POST /api/chat] SQL generation API error:', err);
+      return res.status(502).json({ error: 'SQL generation API error', detail: err.message });
+    }
     let sqlGenObj;
     try {
       // Defensive: Accept either choices[0].message.content or message.content
@@ -453,24 +485,22 @@ app.post('/api/chat', async (req, res) => {
       } else if (sqlGenCompletion?.message?.content) {
         contentRaw = sqlGenCompletion.message.content;
       } else {
-        console.error('SQL generation API response:', sqlGenCompletion);
+        console.error('[POST /api/chat] SQL generation API response missing choices/message:', sqlGenCompletion);
         let apiError = sqlGenCompletion?.error || sqlGenCompletion?.message || sqlGenCompletion?.detail;
         if (apiError && typeof apiError === 'object') {
           apiError = JSON.stringify(apiError, null, 2);
         }
-        res.status(502).json({
+        return res.status(502).json({
           error: apiError || 'SQL generation response missing choices/message content',
           apiResponse: sqlGenCompletion
         });
-        return;
       }
       if (typeof contentRaw !== 'string') {
-        console.error('SQL generation API response:', sqlGenCompletion);
-        res.status(502).json({
+        console.error('[POST /api/chat] SQL generation API response missing choices[0].message.content:', sqlGenCompletion);
+        return res.status(502).json({
           error: 'SQL generation response missing choices[0].message.content',
           apiResponse: sqlGenCompletion
         });
-        return;
       }
       let content = contentRaw.trim();
       // Remove markdown code block wrappers if present
@@ -483,26 +513,29 @@ app.post('/api/chat', async (req, res) => {
       try {
         sqlGenObj = typeof content === 'string' ? JSON.parse(content) : content;
       } catch (err) {
-        // If parsing fails, return error and raw content
-        res.status(502).json({
+        console.error('[POST /api/chat] Failed to parse SQL generation content:', content);
+        return res.status(502).json({
           error: 'Failed to parse SQL generation content',
           rawContent: content,
           apiResponse: sqlGenCompletion
         });
-        return;
       }
       // Defensive: Ensure sqlGenObj is an object and has sql property
       if (!sqlGenObj || typeof sqlGenObj !== 'object') {
-        res.status(502).json({
+        console.error('[POST /api/chat] SQL generation response is not a valid object:', sqlGenCompletion);
+        return res.status(502).json({
           error: 'SQL generation response is not a valid object',
           apiResponse: sqlGenCompletion
         });
-        return;
       }
     } catch (err) {
+      console.error('[POST /api/chat] Failed to parse SQL generation response:', err);
       throw new Error('Failed to parse SQL generation response: ' + err.message);
     }
-    if (!sqlGenObj.sql) throw new Error('Generate SQL missing from AI response');
+    if (!sqlGenObj.sql) {
+      console.error('[POST /api/chat] Generate SQL missing from AI response:', sqlGenObj);
+      throw new Error('Generate SQL missing from AI response');
+    }
     if (!sqlGenObj.chartType) sqlGenObj.chartType = 'table';
     if (!sqlGenObj.database) sqlGenObj.database = 'oracle';
 
@@ -529,31 +562,35 @@ Previous context: ${JSON.stringify(mergedContext)}`;
       { role: 'system', content: mainSystemPrompt },
       ...messages
     ];
-    const completion = await callElevanceAPI(apiMessages, {
-      temperature: 0.7,
-      max_tokens: 2000
-    });
+    let completion;
+    try {
+      completion = await callElevanceAPI(apiMessages, {
+        temperature: 0.7,
+        max_tokens: 2000
+      });
+    } catch (err) {
+      console.error('[POST /api/chat] Assistant API error:', err);
+      return res.status(502).json({ error: 'Assistant API error', detail: err.message });
+    }
     let response;
     if (Array.isArray(completion?.choices) && completion.choices.length > 0) {
       if (completion.choices[0]?.message?.content !== undefined) {
         response = completion.choices[0].message.content;
       } else {
-        console.error('Assistant API response: choices[0] missing message.content:', completion);
-        res.status(502).json({
+        console.error('[POST /api/chat] Assistant API response: choices[0] missing message.content:', completion);
+        return res.status(502).json({
           error: 'Assistant API response: choices[0] missing message.content',
           apiResponse: completion
         });
-        return;
       }
     } else if (completion?.message?.content !== undefined) {
       response = completion.message.content;
     } else {
-      console.error('Assistant API response missing choices/message:', completion);
-      res.status(502).json({
+      console.error('[POST /api/chat] Assistant API response missing choices/message:', completion);
+      return res.status(502).json({
         error: 'Assistant API response missing choices/message content',
         apiResponse: completion
       });
-      return;
     }
     // Try to parse as JSON, otherwise return as text
     let parsedResponse;
@@ -592,7 +629,7 @@ Previous context: ${JSON.stringify(mergedContext)}`;
       usage: completion.usage
     });
   } catch (error) {
-    console.error('Chat error:', error);
+    console.error('[POST /api/chat] Fatal error:', error);
     res.status(500).json({ error: error.message });
   }
 });
