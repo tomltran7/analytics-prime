@@ -13,7 +13,7 @@
       "database": "${ORACLE_DATABASE}",
       "tables": [
         {
-          "name": "CIWMPERF_DATA.CIW_DATA_INFINITYDATARECORD",
+          "name": "CIWPROD_DATA.CIW_DATA_INFINITYDATARECORD",
           "description": "Transaction data records for Infinity in CIW.",
           "columns": [
         { "name": "PXCOMMITDATETIME", "type": "DATE", "nullable": true}, 

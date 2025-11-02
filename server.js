@@ -10,7 +10,7 @@ import tokenManager from './tokenManager.js';
 import fetch from 'node-fetch';
 
 const app = express();
-const PORT = process.env.PORT || 3001;
+const PORT = process.env.PORT || 3003;
 
 // Initialize Oracle thick client
 try {
@@ -452,92 +452,170 @@ app.post('/api/chat', async (req, res) => {
     const metadata = await dbMetadata.loadMetadata();
     const db = metadata.databases.find(d => d.id === databaseId);
 
-    // --- SQL Generation from Prompt (copied from horizonhubService.js) ---
+
+    // --- Automation Metrics Virtual View Wrapping ---
     // Extract the latest user question from messages
     const lastUserMsg = messages.filter(m => m.role === 'user').slice(-1)[0]?.content || '';
     // Load schema metadata for Oracle
     const schemaMetadata = db?.tables ? { oracle: db.tables } : {};
-    // Compose system and user prompts
-    const systemPrompt = `you are a SQL generator for analytics. Output valid SQL for the target database(s) (oracle). Always return a JSON object with exactly these keys: {"sql": "...","database": "oracle|mysql","chartType":"bar|line|pie|table", "explain": "short explanation"}. Do not include any other text. Use schema metadata if available for each database.`;
-    const userPrompt = `QUESTION: ${lastUserMsg}\nTARGET_DB: oracle\nSCHEMA_METADATA: ${JSON.stringify(schemaMetadata)}`;
-
-    // Call Elevance API to generate SQL
-    const sqlGenMessages = [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt }
+    // Check if the prompt is about automation metrics
+    const automationKeywords = [
+      'automation metric', 'automation throughput', 'recommendation', 'rejected', 'failed', 'full automation', 'partial automation', 'not applied', 'serve a recommendation', 'automation analytics', 'automation', 'metrics'
     ];
-    let sqlGenCompletion;
-    try {
-      sqlGenCompletion = await callElevanceAPI(sqlGenMessages, {
-        temperature: 0.7,
-        max_tokens: 1000
-      });
-    } catch (err) {
-      console.error('[POST /api/chat] SQL generation API error:', err);
-      return res.status(502).json({ error: 'SQL generation API error', detail: err.message });
-    }
+    const isAutomationPrompt = automationKeywords.some(kw => lastUserMsg.toLowerCase().includes(kw));
     let sqlGenObj;
-    try {
-      // Defensive: Accept either choices[0].message.content or message.content
-      let contentRaw;
-      if (Array.isArray(sqlGenCompletion?.choices) && sqlGenCompletion.choices.length > 0) {
-        contentRaw = sqlGenCompletion.choices[0]?.message?.content;
-      } else if (sqlGenCompletion?.message?.content) {
-        contentRaw = sqlGenCompletion.message.content;
-      } else {
-        console.error('[POST /api/chat] SQL generation API response missing choices/message:', sqlGenCompletion);
-        let apiError = sqlGenCompletion?.error || sqlGenCompletion?.message || sqlGenCompletion?.detail;
-        if (apiError && typeof apiError === 'object') {
-          apiError = JSON.stringify(apiError, null, 2);
-        }
-        return res.status(502).json({
-          error: apiError || 'SQL generation response missing choices/message content',
-          apiResponse: sqlGenCompletion
-        });
-      }
-      if (typeof contentRaw !== 'string') {
-        console.error('[POST /api/chat] SQL generation API response missing choices[0].message.content:', sqlGenCompletion);
-        return res.status(502).json({
-          error: 'SQL generation response missing choices[0].message.content',
-          apiResponse: sqlGenCompletion
-        });
-      }
-      let content = contentRaw.trim();
-      // Remove markdown code block wrappers if present
-      if (content.startsWith('```json')) {
-        content = content.replace(/^```json/, '').replace(/```$/, '').trim();
-      } else if (content.startsWith('```')) {
-        content = content.replace(/^```/, '').replace(/```$/, '').trim();
-      }
-      // Defensive: If content is still a stringified object, parse it
+    let automationMetricsSQL = '';
+    if (isAutomationPrompt) {
+      // Load static SQL from automation-metrics.sql
       try {
-        sqlGenObj = typeof content === 'string' ? JSON.parse(content) : content;
+        automationMetricsSQL = await fs.readFile(path.join(__dirname, 'sql', 'automation-metrics.sql'), 'utf-8');
       } catch (err) {
-        console.error('[POST /api/chat] Failed to parse SQL generation content:', content);
-        return res.status(502).json({
-          error: 'Failed to parse SQL generation content',
-          rawContent: content,
-          apiResponse: sqlGenCompletion
-        });
+        console.error('[POST /api/chat] Failed to load automation-metrics.sql:', err);
       }
-      // Defensive: Ensure sqlGenObj is an object and has sql property
-      if (!sqlGenObj || typeof sqlGenObj !== 'object') {
-        console.error('[POST /api/chat] SQL generation response is not a valid object:', sqlGenCompletion);
-        return res.status(502).json({
-          error: 'SQL generation response is not a valid object',
-          apiResponse: sqlGenCompletion
+  // Instruct the AI model to query against the virtual view
+  const systemPrompt = `You are a SQL generator for analytics. For automation metric questions, always generate SQL in the form: SELECT <only the columns needed for the chart> FROM ( ${automationMetricsSQL} ) WHERE <user conditions>. Do NOT use SELECT *. Output valid SQL for the target database(s) (oracle). Always return a JSON object with exactly these keys: {"sql": "...","database": "oracle|mysql","chartType":"bar|line|pie|table", "explain": "short explanation"}. Do not include any other text. Use schema metadata if available for each database. IMPORTANT: Do NOT use Oracle reserved words (e.g., 'date', 'group', 'user', 'table', etc.) as column aliases. Use descriptive, non-reserved names instead. If the user prompt requests a trend by blockname or similar, generate SQL that groups by both date and blockname, and return results suitable for multi-series line charts (one series per blockname).\n\nNOTE: The static SQL does NOT restrict the date range. Always generate date filters in the WHERE clause based on the user's question (e.g., for 'September', filter PROCESS_DATE between '2025-09-01' and '2025-09-30').\n\nEXAMPLES:\n- For a trend by blockname: SELECT PROCESS_DATE, BLOCKNAME, total_claims FROM ( ... ) WHERE AUTOMATION_TYPE = 'FULL AUTOMATION' AND PROCESS_DATE BETWEEN ... GROUP BY PROCESS_DATE, BLOCKNAME.\n- For a summary by blockname: SELECT BLOCKNAME, SUM(total_claims) FROM ( ... ) WHERE ... GROUP BY BLOCKNAME.`;
+      const userPrompt = `QUESTION: ${lastUserMsg}\nTARGET_DB: oracle\nSCHEMA_METADATA: ${JSON.stringify(schemaMetadata)}`;
+      const sqlGenMessages = [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt }
+      ];
+      console.log('[DEBUG] [chat-to-SQL] Calling Elevance API for SQL generation with virtual view prompt:', { systemPrompt, userPrompt });
+      let sqlGenCompletion;
+      try {
+        sqlGenCompletion = await callElevanceAPI(sqlGenMessages, {
+          temperature: 0.7,
+          max_tokens: 1000
         });
+        console.log('[DEBUG] [chat-to-SQL] SQL generation API response:', sqlGenCompletion);
+      } catch (err) {
+        console.error('[POST /api/chat] SQL generation API error:', err);
+        return res.status(502).json({ error: 'SQL generation API error', detail: err.message });
       }
-    } catch (err) {
-      console.error('[POST /api/chat] Failed to parse SQL generation response:', err);
-      throw new Error('Failed to parse SQL generation response: ' + err.message);
+      try {
+        // Defensive: Accept either choices[0].message.content or message.content
+        let contentRaw;
+        if (Array.isArray(sqlGenCompletion?.choices) && sqlGenCompletion.choices.length > 0) {
+          contentRaw = sqlGenCompletion.choices[0]?.message?.content;
+        } else if (sqlGenCompletion?.message?.content) {
+          contentRaw = sqlGenCompletion.message.content;
+        } else {
+          console.error('[POST /api/chat] SQL generation API response missing choices/message:', sqlGenCompletion);
+          let apiError = sqlGenCompletion?.error || sqlGenCompletion?.message || sqlGenCompletion?.detail;
+          if (apiError && typeof apiError === 'object') {
+            apiError = JSON.stringify(apiError, null, 2);
+          }
+          return res.status(502).json({
+            error: apiError || 'SQL generation response missing choices/message content',
+            apiResponse: sqlGenCompletion
+          });
+        }
+        if (typeof contentRaw !== 'string') {
+          console.error('[POST /api/chat] SQL generation API response missing choices[0].message.content:', sqlGenCompletion);
+          return res.status(502).json({
+            error: 'SQL generation response missing choices[0].message.content',
+            apiResponse: sqlGenCompletion
+          });
+        }
+        let content = contentRaw.trim();
+        // Remove markdown code block wrappers if present
+        if (content.startsWith('```json')) {
+          content = content.replace(/^```json/, '').replace(/```$/, '').trim();
+        } else if (content.startsWith('```')) {
+          content = content.replace(/^```/, '').replace(/```$/, '').trim();
+        }
+        // Defensive: If content is still a stringified object, parse it
+        sqlGenObj = typeof content === 'string' ? JSON.parse(content) : content;
+        // Defensive: Ensure sqlGenObj is an object and has sql property
+        if (!sqlGenObj || typeof sqlGenObj !== 'object') {
+          console.error('[POST /api/chat] SQL generation response is not a valid object:', sqlGenCompletion);
+          return res.status(502).json({
+            error: 'SQL generation response is not a valid object',
+            apiResponse: sqlGenCompletion
+          });
+        }
+      } catch (err) {
+        console.error('[POST /api/chat] Failed to parse SQL generation response:', err);
+        throw new Error('Failed to parse SQL generation response: ' + err.message);
+      }
+      if (!sqlGenObj.sql) {
+        console.error('[POST /api/chat] Generate SQL missing from AI response:', sqlGenObj);
+        throw new Error('Generate SQL missing from AI response');
+      }
+      if (!sqlGenObj.chartType) sqlGenObj.chartType = 'table';
+      if (!sqlGenObj.database) sqlGenObj.database = 'oracle';
+    } else {
+      // Fallback: Use AI model to generate SQL
+      const systemPrompt = `You are a SQL generator for analytics. Output valid SQL for the target database(s) (oracle). Always return a JSON object with exactly these keys: {"sql": "...","database": "oracle|mysql","chartType":"bar|line|pie|table", "explain": "short explanation"}. Do not include any other text. Use schema metadata if available for each database. IMPORTANT: Do NOT use Oracle reserved words (e.g., 'date', 'group', 'user', 'table', etc.) as column aliases. Use descriptive, non-reserved names instead. If the user prompt requests a trend by blockname or similar, generate SQL that groups by both date and blockname, and return results suitable for multi-series line charts (one series per blockname).`;
+      const userPrompt = `QUESTION: ${lastUserMsg}\nTARGET_DB: oracle\nSCHEMA_METADATA: ${JSON.stringify(schemaMetadata)}`;
+      const sqlGenMessages = [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt }
+      ];
+      console.log('[DEBUG] [chat-to-SQL] Calling Elevance API for SQL generation with prompt:', { systemPrompt, userPrompt });
+      let sqlGenCompletion;
+      try {
+        sqlGenCompletion = await callElevanceAPI(sqlGenMessages, {
+          temperature: 0.7,
+          max_tokens: 1000
+        });
+        console.log('[DEBUG] [chat-to-SQL] SQL generation API response:', sqlGenCompletion);
+      } catch (err) {
+        console.error('[POST /api/chat] SQL generation API error:', err);
+        return res.status(502).json({ error: 'SQL generation API error', detail: err.message });
+      }
+      try {
+        // Defensive: Accept either choices[0].message.content or message.content
+        let contentRaw;
+        if (Array.isArray(sqlGenCompletion?.choices) && sqlGenCompletion.choices.length > 0) {
+          contentRaw = sqlGenCompletion.choices[0]?.message?.content;
+        } else if (sqlGenCompletion?.message?.content) {
+          contentRaw = sqlGenCompletion.message.content;
+        } else {
+          console.error('[POST /api/chat] SQL generation API response missing choices/message:', sqlGenCompletion);
+          let apiError = sqlGenCompletion?.error || sqlGenCompletion?.message || sqlGenCompletion?.detail;
+          if (apiError && typeof apiError === 'object') {
+            apiError = JSON.stringify(apiError, null, 2);
+          }
+          return res.status(502).json({
+            error: apiError || 'SQL generation response missing choices/message content',
+            apiResponse: sqlGenCompletion
+          });
+        }
+        if (typeof contentRaw !== 'string') {
+          console.error('[POST /api/chat] SQL generation API response missing choices[0].message.content:', sqlGenCompletion);
+          return res.status(502).json({
+            error: 'SQL generation response missing choices[0].message.content',
+            apiResponse: sqlGenCompletion
+          });
+        }
+        let content = contentRaw.trim();
+        // Remove markdown code block wrappers if present
+        if (content.startsWith('```json')) {
+          content = content.replace(/^```json/, '').replace(/```$/, '').trim();
+        } else if (content.startsWith('```')) {
+          content = content.replace(/^```/, '').replace(/```$/, '').trim();
+        }
+        // Defensive: If content is still a stringified object, parse it
+        sqlGenObj = typeof content === 'string' ? JSON.parse(content) : content;
+        // Defensive: Ensure sqlGenObj is an object and has sql property
+        if (!sqlGenObj || typeof sqlGenObj !== 'object') {
+          console.error('[POST /api/chat] SQL generation response is not a valid object:', sqlGenCompletion);
+          return res.status(502).json({
+            error: 'SQL generation response is not a valid object',
+            apiResponse: sqlGenCompletion
+          });
+        }
+      } catch (err) {
+        console.error('[POST /api/chat] Failed to parse SQL generation response:', err);
+        throw new Error('Failed to parse SQL generation response: ' + err.message);
+      }
+      if (!sqlGenObj.sql) {
+        console.error('[POST /api/chat] Generate SQL missing from AI response:', sqlGenObj);
+        throw new Error('Generate SQL missing from AI response');
+      }
+      if (!sqlGenObj.chartType) sqlGenObj.chartType = 'table';
+      if (!sqlGenObj.database) sqlGenObj.database = 'oracle';
     }
-    if (!sqlGenObj.sql) {
-      console.error('[POST /api/chat] Generate SQL missing from AI response:', sqlGenObj);
-      throw new Error('Generate SQL missing from AI response');
-    }
-    if (!sqlGenObj.chartType) sqlGenObj.chartType = 'table';
-    if (!sqlGenObj.database) sqlGenObj.database = 'oracle';
 
     // --- End SQL Generation ---
 
@@ -562,12 +640,14 @@ Previous context: ${JSON.stringify(mergedContext)}`;
       { role: 'system', content: mainSystemPrompt },
       ...messages
     ];
+    console.log('[DEBUG] [analytics-pipeline] Calling Elevance API for analytics response with prompt:', mainSystemPrompt);
     let completion;
     try {
       completion = await callElevanceAPI(apiMessages, {
         temperature: 0.7,
         max_tokens: 2000
       });
+      console.log('[DEBUG] [analytics-pipeline] Analytics API response:', completion);
     } catch (err) {
       console.error('[POST /api/chat] Assistant API error:', err);
       return res.status(502).json({ error: 'Assistant API error', detail: err.message });
@@ -623,6 +703,11 @@ Previous context: ${JSON.stringify(mergedContext)}`;
     }
     // Attach generated SQL to response
     parsedResponse.generatedSQL = sqlGenObj;
+    // Always set top-level query for frontend
+    if (!parsedResponse.query && sqlGenObj?.sql) {
+      parsedResponse.query = sqlGenObj.sql;
+    }
+    console.log('[DEBUG] [analytics-pipeline] Final parsed response to frontend:', parsedResponse);
     res.json({
       success: true,
       response: parsedResponse,
@@ -700,9 +785,90 @@ Consider:
   }
 });
 
+
+// In-memory cache for automation metrics and SQL
+let automationMetricsCache = {
+  data: null,
+  lastFetched: 0,
+  cacheMs: 5 * 60 * 1000 // 5 minutes
+};
+
+// Load automation metrics SQL from external file at startup
+let automationMetricsSQL = '';
+const automationSQLPath = path.join(__dirname, 'sql', 'automation-metrics.sql');
+async function loadAutomationMetricsSQL() {
+  try {
+    automationMetricsSQL = await fs.readFile(automationSQLPath, 'utf-8');
+    console.log('[DEBUG] [automation-metrics] SQL file loaded from:', automationSQLPath);
+    console.log('[DEBUG] [automation-metrics] SQL file contents (truncated to 500 chars):', automationMetricsSQL.slice(0, 500));
+  } catch (err) {
+    console.error('[DEBUG] [automation-metrics] Failed to load SQL file:', err);
+    automationMetricsSQL = '';
+  }
+}
+
+// Automation Metrics Endpoint
+app.post('/api/automation-metrics', async (req, res) => {
+  try {
+    const { databaseId, automationType, startDate, endDate } = req.body || {};
+    console.log('[DEBUG] [automation-metrics] Endpoint called with params:', { databaseId, automationType, startDate, endDate });
+    const metadata = await dbMetadata.loadMetadata();
+    const dbId = databaseId || (metadata.databases[0]?.id);
+    if (!dbId) {
+      console.error('[DEBUG] [automation-metrics] No databaseId provided and no default found.');
+      return res.status(400).json({ error: 'No databaseId provided and no default found.' });
+    }
+    if (!automationMetricsSQL) {
+      console.error('[DEBUG] [automation-metrics] SQL not loaded.');
+      return res.status(500).json({ error: 'Automation metrics SQL not loaded.' });
+    }
+    // Check cache
+    const now = Date.now();
+    let metricsData = automationMetricsCache.data;
+    if (!metricsData || (now - automationMetricsCache.lastFetched > automationMetricsCache.cacheMs)) {
+      console.log('[DEBUG] [automation-metrics] Cache miss or expired. Executing SQL...');
+      console.log('[DEBUG] [automation-metrics] Executing SQL (truncated to 500 chars):', automationMetricsSQL.slice(0, 500));
+      metricsData = await dbMetadata.executeQuery(dbId, automationMetricsSQL);
+      automationMetricsCache.data = metricsData;
+      automationMetricsCache.lastFetched = now;
+      console.log('[DEBUG] [automation-metrics] SQL executed. Rows returned:', Array.isArray(metricsData) ? metricsData.length : 'N/A');
+    } else {
+      console.log('[DEBUG] [automation-metrics] Cache hit. Returning cached data.');
+    }
+
+    // Filtering in Node.js
+    let filtered = metricsData;
+    if (automationType) {
+      console.log('[DEBUG] [automation-metrics] Filtering by automationType:', automationType);
+      filtered = filtered.filter(row => row.AUTOMATION_TYPE === automationType);
+    }
+    if (startDate) {
+      console.log('[DEBUG] [automation-metrics] Filtering by startDate:', startDate);
+      filtered = filtered.filter(row => {
+        const d = new Date(row.PROCESS_DATE);
+        return d >= new Date(startDate);
+      });
+    }
+    if (endDate) {
+      console.log('[DEBUG] [automation-metrics] Filtering by endDate:', endDate);
+      filtered = filtered.filter(row => {
+        const d = new Date(row.PROCESS_DATE);
+        return d <= new Date(endDate);
+      });
+    }
+    console.log('[DEBUG] [automation-metrics] Returning filtered data. Rows:', Array.isArray(filtered) ? filtered.length : 'N/A');
+    res.json({ success: true, data: filtered });
+  } catch (error) {
+    console.error('[POST /api/automation-metrics] Fatal error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // Start server
 const startServer = async () => {
   try {
+    // Load automation metrics SQL before starting server
+    await loadAutomationMetricsSQL();
     // Load and validate database metadata
     await dbMetadata.refreshMetadata();
     app.listen(PORT, () => {

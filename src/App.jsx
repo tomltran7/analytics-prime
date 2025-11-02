@@ -51,6 +51,8 @@ const apiCall = async (endpoint, options = {}) => {
 const App = () => {
   // Debug panel open/close state
   const [debugOpen, setDebugOpen] = useState(true);
+  // Chart data shape debug info
+  const [debugDataShape, setDebugDataShape] = useState(null);
   // Accumulated context for API requests
   const [context, setContext] = useState({});
   const [messages, setMessages] = useState([
@@ -197,10 +199,23 @@ const App = () => {
   const generateVisualization = async (data, aiResponse) => {
     if (!Array.isArray(data) || data.length === 0 || typeof data.at(0) !== 'object' || data.at(0) == null) {
       console.error('generateVisualization: data is not a valid non-empty array of objects:', data);
+      setDebugDataShape({
+        valid: false,
+        reason: 'Data is not a valid non-empty array of objects',
+        data: data
+      });
       if (data === undefined) {
         console.error('generateVisualization: data is undefined. Check the API response and apiCall logic.');
       }
       return null;
+    } else {
+      // Log shape and keys of first row
+      setDebugDataShape({
+        valid: true,
+        keys: Object.keys(data[0]),
+        length: data.length,
+        sample: data.slice(0, 3)
+      });
     }
     const preferredType = aiResponse?.visualization || aiResponse?.chartType || aiResponse?.generatedSQL?.chartType;
     const colors = [
@@ -409,7 +424,18 @@ const App = () => {
 
   const renderVisualization = () => {
 
-    if (!currentViz) return null;
+    if (!currentViz) {
+      // Show debug info if chart does not render
+      return (
+        <div className="bg-white rounded-lg p-6 shadow-sm border border-yellow-200">
+          <h3 className="text-lg font-semibold text-yellow-700 mb-2">Chart not rendered</h3>
+          <p className="text-sm text-yellow-600">No visualization available. Debug info:</p>
+          <pre className="bg-gray-100 p-3 rounded border border-gray-200 overflow-auto text-xs whitespace-pre-wrap break-all resize-y" style={{ minHeight: '80px', maxHeight: '40vh' }}>
+            {debugDataShape ? JSON.stringify(debugDataShape, null, 2) : 'No chart data received.'}
+          </pre>
+        </div>
+      );
+    }
 
     const { type, data, title, xKey, yKey, zKey, lines, bars, nameKey, valueKey, colors, scatterSeries } = currentViz;
 
@@ -785,6 +811,23 @@ const App = () => {
           </aside>
         </>
       )}
+
+      {/* Always-on yellow debug panel in visualization area for diagnostics */}
+      <div className="fixed bottom-4 right-4 z-[100] w-[420px] max-w-full bg-yellow-100 border border-yellow-400 rounded-lg shadow-lg p-4 text-xs" style={{ fontFamily: 'monospace' }}>
+        <div className="font-bold text-yellow-800 mb-2">Chart Data Debug Panel (Always Visible)</div>
+        <div className="mb-2">
+          <span className="font-semibold text-yellow-700">debugDataShape:</span>
+          <pre className="bg-yellow-50 p-2 rounded border border-yellow-200 overflow-auto whitespace-pre-wrap break-all resize-y" style={{ minHeight: '40px', maxHeight: '20vh' }}>{debugDataShape ? JSON.stringify(debugDataShape, null, 2) : 'No chart data received.'}</pre>
+        </div>
+        <div className="mb-2">
+          <span className="font-semibold text-yellow-700">lastRequest:</span>
+          <pre className="bg-yellow-50 p-2 rounded border border-yellow-200 overflow-auto whitespace-pre-wrap break-all resize-y" style={{ minHeight: '40px', maxHeight: '20vh' }}>{lastRequest ? JSON.stringify(lastRequest, null, 2) : 'No request sent yet.'}</pre>
+        </div>
+        <div>
+          <span className="font-semibold text-yellow-700">lastResponse:</span>
+          <pre className="bg-yellow-50 p-2 rounded border border-yellow-200 overflow-auto whitespace-pre-wrap break-all resize-y" style={{ minHeight: '40px', maxHeight: '20vh' }}>{lastResponse ? JSON.stringify(lastResponse, null, 2) : 'No response yet.'}</pre>
+        </div>
+      </div>
       {/* Header */}
       <header className="bg-white border-b border-gray-200 px-6 py-4">
         <div className="flex items-center justify-between">
